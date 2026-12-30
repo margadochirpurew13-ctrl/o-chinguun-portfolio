@@ -1,54 +1,34 @@
 /**
- * Зургийг хэмжээг нь багасгаж WebP формат руу шахаад base64 string буцаана.
- * @param {File} file - Input-аас орж ирсэн зураг
- * @param {Object} options - Тохиргоо
- * @returns {Promise<string>} - Firestore-д хадгалахад бэлэн data URL (base64)
+ * Зургийг багасгаж WebP (дэмжихгүй бол JPEG) болгоод base64 data URL буцаана.
+ * Эхлээд чанарыг, хүрэлцэхгүй бол хэмжээг нь буулгаж maxBytes-д заавал багтаана:
+ * Firestore-ийн нэг баримт 1 MiB-аас хэтэрч болохгүй.
  */
 export async function compressImageToBase64(
   file,
   { maxWidth = 1200, maxHeight = 1200, quality = 0.8, maxBytes = 350000 } = {}
 ) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error("Зураг уншихад алдаа гарлаа."));
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onerror = () => reject(new Error("Зургийг боловсруулах боломжгүй байна."));
-      img.onload = () => {
-        // Пропорц алдагдуулахгүйгээр шинэ хэмжээ бодох
-        let { width, height } = img;
-        if (width > maxWidth || height > maxHeight) {
-          const ratio = Math.min(maxWidth / width, maxHeight / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
-        }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode().catch(() => {
+      throw new Error("Энэ зургийг нээж чадсангүй. JPG эсвэл PNG зураг сонгоно уу.");
+    });
 
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, width, height);
-
-        // WebP дэмжихгүй хуучин хөтөч дээр JPEG болгож хувиргах
-        let currentQuality = quality;
-        let dataUrl = canvas.toDataURL("image/webp", currentQuality);
-        if (!dataUrl.startsWith("data:image/webp")) {
-          dataUrl = canvas.toDataURL("image/jpeg", currentQuality);
-        }
-
-        // Хэрэв base64 хэмжээ хэт том байвал чанарыг бага зэрэг буулгаж багтаах
-        while (dataUrl.length > maxBytes && currentQuality > 0.45) {
-          currentQuality -= 0.1;
-          dataUrl = canvas.toDataURL(
-            dataUrl.startsWith("data:image/webp") ? "image/webp" : "image/jpeg",
-            currentQuality
-          );
-        }
-
-        resolve(dataUrl);
-      };
-      img.src = e.target.result;
-    };
-    reader.readAsDataURL(file);
-  });
+    let scale = Math.min(1, maxWidth / img.naturalWidth, maxHeight / img.naturalHeight);
+    const canvas = document.createElement("canvas");
+    for (;;) {
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      for (let q = quality; q > 0.45; q -= 0.1) {
+        let out = canvas.toDataURL("image/webp", q);
+        if (!out.startsWith("data:image/webp")) out = canvas.toDataURL("image/jpeg", q);
+        if (out.length <= maxBytes || canvas.width < 200) return out;
+      }
+      scale *= 0.85;
+    }
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
